@@ -1,0 +1,10 @@
+* text=auto
+*.vb text eol=crlf
+*.vbproj text eol=crlf
+*.ps1 text eol=crlf
+*.iss text eol=crlf
+*.md text eol=lf
+*.srt text eol=crlf
+*.ass text eol=crlf
+*.tsv text eol=crlf
+*.json text eol=lf
