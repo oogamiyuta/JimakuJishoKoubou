@@ -91,6 +91,21 @@ Public Class MainForm
         Dim split As New SplitContainer With {
             .Dock = DockStyle.Fill, .SplitterDistance = 660}
         root.Controls.Add(split, 0, 2)
+        ' 高DPI環境では初期SplitterDistanceが実寸とずれて右ペインが
+        ' 狭くなるため、表示後に右ペイン幅を確保し直す。
+        ' MinSizeは初期幅が小さい構築時に設定すると例外になるためここで設定する。
+        AddHandler Shown, Sub()
+                              Try
+                                  split.Panel1MinSize = 420
+                                  split.Panel2MinSize = 360
+                                  Dim target = split.Width - 400
+                                  If target > split.Panel1MinSize Then
+                                      split.SplitterDistance = target
+                                  End If
+                              Catch
+                                  ' 幅が足りない環境では既定のまま使う
+                              End Try
+                          End Sub
 
         _cueGrid = New DataGridView With {
             .Dock = DockStyle.Fill, .AllowUserToAddRows = False,
@@ -156,9 +171,9 @@ Public Class MainForm
             .Dock = DockStyle.Fill, .AllowUserToAddRows = True,
             .AllowUserToDeleteRows = True, .RowHeadersVisible = False}
         _dictGrid.Columns.Add(New DataGridViewTextBoxColumn With {
-            .Name = "Wrong", .HeaderText = "誤変換", .Width = 150})
+            .Name = "Wrong", .HeaderText = "誤変換", .Width = 120})
         _dictGrid.Columns.Add(New DataGridViewTextBoxColumn With {
-            .Name = "Correct", .HeaderText = "正表記", .Width = 150})
+            .Name = "Correct", .HeaderText = "正表記", .Width = 120})
         _dictGrid.Columns.Add(New DataGridViewTextBoxColumn With {
             .Name = "Note", .HeaderText = "メモ", .AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill})
         AddHandler _dictGrid.CellEndEdit, Sub() SaveDictionary()
