@@ -23,6 +23,45 @@ Public Class ApplyReport
     End Function
 End Class
 
+''' <summary>辞書一括適用プレビューの1行(字幕1件分の差分)。</summary>
+Public Class DictionaryPreviewItem
+    ''' <summary>字幕の通し番号(1始まり)。</summary>
+    Public Property CueIndex As Integer
+    Public Property BeforeText As String = ""
+    Public Property AfterText As String = ""
+    ''' <summary>この字幕での置換か所数。</summary>
+    Public Property ReplacementCount As Integer
+    ''' <summary>適用対象に含めるか。プレビュー画面で字幕ごとに外せる。</summary>
+    Public Property Included As Boolean = True
+End Class
+
+''' <summary>辞書一括適用前の差分プレビュー全体。</summary>
+Public Class DictionaryPreview
+    Public Property Items As New List(Of DictionaryPreviewItem)
+
+    Public ReadOnly Property TotalReplacements As Integer
+        Get
+            Return Items.Sum(Function(i) i.ReplacementCount)
+        End Get
+    End Property
+
+    Public ReadOnly Property IncludedReplacements As Integer
+        Get
+            Return Items.Where(Function(i) i.Included).Sum(Function(i) i.ReplacementCount)
+        End Get
+    End Property
+
+    Public ReadOnly Property IncludedCues As Integer
+        Get
+            Return Items.Where(Function(i) i.Included).Count()
+        End Get
+    End Property
+
+    Public Function Summary() As String
+        Return $"{Items.Count}件の字幕で、合計{TotalReplacements}か所が変わります。"
+    End Function
+End Class
+
 ''' <summary>表記統一ルールのON/OFF。</summary>
 Public Class NotationRules
     ''' <summary>全角英数字を半角にする(例: ＡＢＣ１２３→ABC123)。</summary>
@@ -72,6 +111,52 @@ Public Module DictionaryEngine
                 cue.Text = after
                 report.ChangedCues += 1
             End If
+        Next
+        Return report
+    End Function
+
+    ''' <summary>
+    ''' 辞書を適用する前に、変わる字幕だけの差分プレビューを作る(文書は書き換えない)。
+    ''' </summary>
+    Public Function BuildPreview(doc As SubtitleDocument,
+                                 entries As IEnumerable(Of DictionaryEntry)) As DictionaryPreview
+        Dim preview As New DictionaryPreview()
+        If doc Is Nothing Then Return preview
+        Dim usable = NormalizeEntries(entries)
+        If usable.Count = 0 Then Return preview
+        For Each cue In doc.Cues
+            Dim before = If(cue.Text, "")
+            Dim report As New ApplyReport()
+            Dim after = ApplyToText(before, usable, report)
+            If after <> before Then
+                preview.Items.Add(New DictionaryPreviewItem With {
+                    .CueIndex = cue.Index, .BeforeText = before, .AfterText = after,
+                    .ReplacementCount = report.TotalReplacements, .Included = True})
+            End If
+        Next
+        Return preview
+    End Function
+
+    ''' <summary>
+    ''' プレビューで Included の字幕だけに差分を反映する。
+    ''' プレビュー後に本文が手で直されていた字幕は上書きせず数にも入れない。
+    ''' </summary>
+    Public Function ApplyPreview(doc As SubtitleDocument,
+                                 preview As DictionaryPreview) As ApplyReport
+        Dim report As New ApplyReport()
+        If doc Is Nothing OrElse preview Is Nothing Then Return report
+        Dim byIndex As New Dictionary(Of Integer, SubtitleCue)
+        For Each cue In doc.Cues
+            byIndex(cue.Index) = cue
+        Next
+        For Each item In preview.Items
+            If Not item.Included Then Continue For
+            Dim cue As SubtitleCue = Nothing
+            If Not byIndex.TryGetValue(item.CueIndex, cue) Then Continue For
+            If If(cue.Text, "") <> item.BeforeText Then Continue For
+            cue.Text = item.AfterText
+            report.ChangedCues += 1
+            report.TotalReplacements += item.ReplacementCount
         Next
         Return report
     End Function

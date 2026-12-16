@@ -23,8 +23,10 @@ Public Module SelfTestRunner
         TestAssParse()
         TestRoundTrip()
         TestDictionary()
+        TestDictionaryPreview()
         TestNotation()
         TestChecker()
+        TestQualityCheck()
         TestEditionGates()
         TestSettingsRoundTrip(outputDir)
         TestSamples(outputDir)
@@ -249,6 +251,97 @@ Public Module SelfTestRunner
               $"({String.Join(" / ", SubtitleChecker.Check(clean))})")
     End Sub
 
+
+    ' ---------- 辞書プレビュー(decision65) ----------
+
+    Private Sub TestDictionaryPreview()
+        Dim entries = New List(Of DictionaryEntry) From {
+            New DictionaryEntry With {.Wrong = "ほしくずクエスト", .Correct = "星屑クエスト"},
+            New DictionaryEntry With {.Wrong = "るなりあ", .Correct = "ルナリア"}}
+        Dim doc = DocOf(Cue(0, 3000, "ほしくずクエスト開始"),
+                        Cue(3500, 6500, "るなりあとほしくずクエスト"),
+                        Cue(7000, 10000, "変わらない文"))
+        Dim preview = DictionaryEngine.BuildPreview(doc, entries)
+        Check("preview 変わる字幕だけ出る", preview.Items.Count = 2,
+              $"(items={preview.Items.Count})")
+        Check("preview 文書はまだ書き換わらない",
+              doc.Cues(0).Text = "ほしくずクエスト開始")
+        Check("preview 差分と回数",
+              preview.Items(1).BeforeText = "るなりあとほしくずクエスト" AndAlso
+              preview.Items(1).AfterText = "ルナリアと星屑クエスト" AndAlso
+              preview.Items(1).ReplacementCount = 2 AndAlso preview.TotalReplacements = 3)
+        ' 2件目を除外して適用する
+        preview.Items(1).Included = False
+        Check("preview 除外後の予定数",
+              preview.IncludedCues = 1 AndAlso preview.IncludedReplacements = 1)
+        Dim report = DictionaryEngine.ApplyPreview(doc, preview)
+        Check("preview 除外した行は変わらない",
+              doc.Cues(0).Text = "星屑クエスト開始" AndAlso
+              doc.Cues(1).Text = "るなりあとほしくずクエスト" AndAlso
+              report.ChangedCues = 1 AndAlso report.TotalReplacements = 1)
+        ' プレビュー後に手で直された行は上書きしない
+        Dim doc2 = DocOf(Cue(0, 3000, "るなりあが来た"))
+        Dim preview2 = DictionaryEngine.BuildPreview(doc2, entries)
+        doc2.Cues(0).Text = "手で直した文"
+        Dim report2 = DictionaryEngine.ApplyPreview(doc2, preview2)
+        Check("preview 手修正済みは上書きしない",
+              doc2.Cues(0).Text = "手で直した文" AndAlso report2.ChangedCues = 0)
+        Check("preview 空辞書は0件",
+              DictionaryEngine.BuildPreview(doc, New List(Of DictionaryEntry)).Items.Count = 0)
+    End Sub
+
+    ' ---------- 品質チェック(decision69) ----------
+
+    Private Sub TestQualityCheck()
+        ' 推奨12字/秒超・上限16字/秒以下は「読む余裕が少ない」だけ(上限超過と重複しない)
+        Dim tight = DocOf(Cue(0, 1000, New String("あ"c, 14)))
+        Dim tightKinds = Kinds(tight)
+        Check("quality 読む余裕が少ない",
+              tightKinds.Contains(CheckIssueKind.ReadingMarginLow) AndAlso
+              Not tightKinds.Contains(CheckIssueKind.CharsPerSecond),
+              $"({String.Join(",", tightKinds)})")
+        Dim over = DocOf(Cue(0, 1000, New String("あ"c, 20)))
+        Dim overKinds = Kinds(over)
+        Check("quality 上限超過は従来指摘のみ",
+              overKinds.Contains(CheckIssueKind.CharsPerSecond) AndAlso
+              Not overKinds.Contains(CheckIssueKind.ReadingMarginLow))
+        Check("quality 行の偏り",
+              Kinds(DocOf(Cue(0, 5000, "短い" & vbLf & "とても長い二行目の文章ですよ"))).
+                  Contains(CheckIssueKind.LineImbalance))
+        Check("quality 間隔が短い",
+              Kinds(DocOf(Cue(0, 3000, "前の文です"), Cue(3100, 6000, "次の文です"))).
+                  Contains(CheckIssueKind.GapTooShort))
+        Check("quality 間隔が十分なら出ない",
+              Not Kinds(DocOf(Cue(0, 3000, "前の文です"), Cue(3400, 6400, "次の文です"))).
+                  Contains(CheckIssueKind.GapTooShort))
+        Check("quality 短い文の長い表示",
+              Kinds(DocOf(Cue(0, 5000, "うん"))).Contains(CheckIssueKind.ShortTextLongDisplay))
+        Check("quality 最長超過と重複しない",
+              Not Kinds(DocOf(Cue(0, 9000, "うん"))).Contains(CheckIssueKind.ShortTextLongDisplay))
+        Check("quality 同じ本文の連続",
+              Kinds(DocOf(Cue(0, 3000, "同じ文です"), Cue(3500, 6500, "同じ文です"))).
+                  Contains(CheckIssueKind.RepeatedText))
+
+        Dim clean = DocOf(Cue(0, 3000, "こんばんは、星空ミントです"),
+                          Cue(3500, 6500, "今日も星屑クエストを進めます"))
+        Dim cleanQuality = SubtitleChecker.ComputeQuality(clean)
+        Check("quality 正常は高スコア",
+              cleanQuality.Score = 100 AndAlso cleanQuality.Grade = "A" AndAlso
+              cleanQuality.TightReadingCues = 0,
+              $"({cleanQuality.Summary()})")
+        Dim bad = DocOf(Cue(0, 500, "、禁則で短い"), Cue(600, 1100, "、禁則で短い"))
+        Dim badQuality = SubtitleChecker.ComputeQuality(bad)
+        Check("quality 指摘が多いとスコアが下がる",
+              badQuality.Score < cleanQuality.Score AndAlso badQuality.CuesWithIssues = 2 AndAlso
+              badQuality.AverageDurationSec > 0,
+              $"({badQuality.Summary()})")
+        Check("quality 空文書でも落ちない",
+              SubtitleChecker.ComputeQuality(New SubtitleDocument()).Score = 0)
+        Check("quality レポートにスコアが入る",
+              SubtitleChecker.ToReportText(clean, SubtitleChecker.Check(clean)).
+                  Contains("品質スコア"))
+    End Sub
+
     ' ---------- 版・設定 ----------
 
     Private Sub TestEditionGates()
@@ -256,7 +349,12 @@ Public Module SelfTestRunner
         Check("edition 無料機能ON", EditionGate.CanApplyDictionary AndAlso EditionGate.CanCheckSubtitles AndAlso
               EditionGate.CanExportSrt AndAlso EditionGate.CanExportAss)
         Check("edition 有料機能OFF", Not EditionGate.CanAutoLearnDictionary AndAlso
-              Not EditionGate.CanUseChannelPacks AndAlso Not EditionGate.CanBatchProcess)
+              Not EditionGate.CanUseChannelPacks AndAlso Not EditionGate.CanBatchProcess AndAlso
+              Not EditionGate.CanExtractProperNouns AndAlso
+              Not EditionGate.CanOneClickRegisterFromDiff AndAlso
+              Not EditionGate.CanSegmentPlayback)
+        Check("edition プレビューと品質チェックON",
+              EditionGate.CanPreviewDictionaryApply AndAlso EditionGate.CanQualityCheck)
     End Sub
 
     Private Sub TestSettingsRoundTrip(outputDir As String)
