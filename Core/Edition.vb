@@ -75,4 +75,34 @@ Public Module EditionGate
         End Get
     End Property
 
+    Public ReadOnly Property CanPreviewDictionaryApply As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    Public ReadOnly Property CanQualityCheck As Boolean
+        Get
+            Return True
+        End Get
+    End Property
+
+    Public ReadOnly Property CanExtractProperNouns As Boolean
+        Get
+            Return False
+        End Get
+    End Property
+
+    Public ReadOnly Property CanOneClickRegisterFromDiff As Boolean
+        Get
+            Return False
+        End Get
+    End Property
+
+    Public ReadOnly Property CanSegmentPlayback As Boolean
+        Get
+            Return False
+        End Get
+    End Property
+
 End Module

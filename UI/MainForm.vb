@@ -11,6 +11,9 @@ Public Class MainForm
     ''' <summary>字幕本文が手作業で修正されたときに発生する(修正前, 修正後)。</summary>
     Public Event CueTextEdited(beforeText As String, afterText As String)
 
+    ''' <summary>字幕行がクリックされたときに発生する(有料版の区間再生用)。</summary>
+    Public Event CueRowClicked(cue As SubtitleCue)
+
     Protected _settings As AppSettings
     Protected _doc As New SubtitleDocument()
     Protected _entries As New List(Of DictionaryEntry)
@@ -23,6 +26,7 @@ Public Class MainForm
     Private _cueGrid As DataGridView
     Private _dictGrid As DataGridView
     Private _checkList As ListBox
+    Private _checkSummary As Label
     Private _statusLabel As ToolStripStatusLabel
     Private _issues As New List(Of CheckIssue)
 
@@ -123,6 +127,7 @@ Public Class MainForm
             .AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill}
         textCol.DefaultCellStyle.WrapMode = DataGridViewTriState.True
         _cueGrid.Columns.Add(textCol)
+        AddHandler _cueGrid.CellClick, AddressOf OnCueCellClick
         AddHandler _cueGrid.CellEndEdit, AddressOf OnCueCellEndEdit
         AddHandler _cueGrid.EditingControlShowing, AddressOf OnCueEditingControlShowing
         split.Panel1.Controls.Add(_cueGrid)
@@ -190,16 +195,21 @@ Public Class MainForm
     Private Function BuildCheckTab() As TabPage
         Dim page As New TabPage("チェック結果")
         Dim layout As New TableLayoutPanel With {
-            .Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 2}
+            .Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3}
+        layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
         layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
         page.Controls.Add(layout)
+        _checkSummary = New Label With {
+            .Dock = DockStyle.Fill, .AutoSize = True, .Padding = New Padding(6),
+            .Text = "「チェック」を押すと、表示時間と文字数から品質スコアも出します。"}
+        layout.Controls.Add(_checkSummary, 0, 0)
         _checkList = New ListBox With {.Dock = DockStyle.Fill}
         AddHandler _checkList.DoubleClick, AddressOf OnCheckListDoubleClick
-        layout.Controls.Add(_checkList, 0, 0)
+        layout.Controls.Add(_checkList, 0, 1)
         layout.Controls.Add(New Label With {
             .Dock = DockStyle.Fill, .AutoSize = True, .Padding = New Padding(6),
-            .Text = "指摘をダブルクリックすると該当字幕へ移動します。"}, 0, 1)
+            .Text = "指摘をダブルクリックすると該当字幕へ移動します。"}, 0, 2)
         Return page
     End Function
 
@@ -344,6 +354,11 @@ Public Class MainForm
         End If
     End Sub
 
+    Private Sub OnCueCellClick(sender As Object, e As DataGridViewCellEventArgs)
+        If _loadingGrid OrElse e.RowIndex < 0 OrElse e.RowIndex >= _doc.Cues.Count Then Return
+        RaiseEvent CueRowClicked(_doc.Cues(e.RowIndex))
+    End Sub
+
     Private Sub OnCueCellEndEdit(sender As Object, e As DataGridViewCellEventArgs)
         If _loadingGrid OrElse e.RowIndex < 0 OrElse e.RowIndex >= _doc.Cues.Count Then Return
         Dim cue = _doc.Cues(e.RowIndex)
@@ -427,7 +442,20 @@ Public Class MainForm
             _tabControl.SelectedIndex = 0
             Return
         End If
-        Dim report = DictionaryEngine.ApplyToDocument(_doc, entries)
+        Dim preview = DictionaryEngine.BuildPreview(_doc, entries)
+        If preview.Items.Count = 0 Then
+            MessageBox.Show("辞書で変わる字幕はありませんでした。",
+                            "辞書を適用", MessageBoxButtons.OK, MessageBoxIcon.Information)
+            SetStatus("辞書適用: 変わる字幕はありませんでした。")
+            Return
+        End If
+        Using form As New DictionaryPreviewForm(preview)
+            If form.ShowDialog(Me) <> DialogResult.OK Then
+                SetStatus("辞書適用をキャンセルしました(字幕は変わっていません)。")
+                Return
+            End If
+        End Using
+        Dim report = DictionaryEngine.ApplyPreview(_doc, preview)
         RefreshCueGrid()
         SaveDictionary()
         SetStatus($"辞書適用: {report.Summary()}")
@@ -451,8 +479,10 @@ Public Class MainForm
             _checkList.Items.Add(issue.ToString())
         Next
         If _issues.Count = 0 Then _checkList.Items.Add("指摘はありません。")
+        Dim quality = SubtitleChecker.ComputeQuality(_doc, _settings.ToCheckOptions(), _issues)
+        If _checkSummary IsNot Nothing Then _checkSummary.Text = quality.Summary()
         _tabControl.SelectedIndex = 1
-        SetStatus($"チェック完了: 字幕{_doc.Cues.Count}件 / 指摘{_issues.Count}件")
+        SetStatus($"チェック完了: 字幕{_doc.Cues.Count}件 / 指摘{_issues.Count}件 / {quality.Summary()}")
     End Sub
 
     Private Sub OnCheckClicked(sender As Object, e As EventArgs)
@@ -523,6 +553,108 @@ Public Class MainForm
     Private Sub HandleDragDrop(sender As Object, e As DragEventArgs)
         Dim files = TryCast(e.Data.GetData(DataFormats.FileDrop), String())
         If files IsNot Nothing AndAlso files.Length > 0 Then LoadSubtitleFile(files(0))
+    End Sub
+
+End Class
+
+''' <summary>
+''' 辞書一括適用前の差分プレビュー。字幕ごとにチェックを外して除外できる。
+''' </summary>
+Public Class DictionaryPreviewForm
+    Inherits Form
+
+    Private ReadOnly _preview As DictionaryPreview
+    Private ReadOnly _grid As DataGridView
+    Private ReadOnly _summaryLabel As Label
+
+    Public Sub New(preview As DictionaryPreview)
+        _preview = preview
+        Text = "辞書適用のプレビュー"
+        Width = 860
+        Height = 560
+        MinimumSize = New Drawing.Size(640, 420)
+        StartPosition = FormStartPosition.CenterParent
+
+        Dim layout As New TableLayoutPanel With {
+            .Dock = DockStyle.Fill, .ColumnCount = 1, .RowCount = 3, .Padding = New Padding(10)}
+        layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        layout.RowStyles.Add(New RowStyle(SizeType.Percent, 100))
+        layout.RowStyles.Add(New RowStyle(SizeType.AutoSize))
+        Controls.Add(layout)
+
+        _summaryLabel = New Label With {.Dock = DockStyle.Fill, .AutoSize = True}
+        layout.Controls.Add(_summaryLabel, 0, 0)
+
+        _grid = New DataGridView With {
+            .Dock = DockStyle.Fill, .AllowUserToAddRows = False,
+            .AllowUserToDeleteRows = False, .RowHeadersVisible = False,
+            .AutoSizeRowsMode = DataGridViewAutoSizeRowsMode.AllCells}
+        _grid.Columns.Add(New DataGridViewCheckBoxColumn With {
+            .Name = "Included", .HeaderText = "適用", .Width = 52})
+        _grid.Columns.Add(New DataGridViewTextBoxColumn With {
+            .Name = "Index", .HeaderText = "#", .Width = 48, .ReadOnly = True})
+        Dim beforeCol As New DataGridViewTextBoxColumn With {
+            .Name = "Before", .HeaderText = "修正前", .ReadOnly = True, .Width = 300}
+        beforeCol.DefaultCellStyle.WrapMode = DataGridViewTriState.True
+        _grid.Columns.Add(beforeCol)
+        Dim afterCol As New DataGridViewTextBoxColumn With {
+            .Name = "After", .HeaderText = "修正後", .ReadOnly = True,
+            .AutoSizeMode = DataGridViewAutoSizeColumnMode.Fill}
+        afterCol.DefaultCellStyle.WrapMode = DataGridViewTriState.True
+        _grid.Columns.Add(afterCol)
+        _grid.Columns.Add(New DataGridViewTextBoxColumn With {
+            .Name = "Count", .HeaderText = "か所", .Width = 56, .ReadOnly = True})
+        For Each item In _preview.Items
+            _grid.Rows.Add(item.Included, item.CueIndex, item.BeforeText,
+                           item.AfterText, item.ReplacementCount)
+        Next
+        AddHandler _grid.CellValueChanged, AddressOf OnGridCellValueChanged
+        AddHandler _grid.CurrentCellDirtyStateChanged,
+            Sub()
+                If _grid.IsCurrentCellDirty Then _grid.CommitEdit(DataGridViewDataErrorContexts.Commit)
+            End Sub
+        layout.Controls.Add(_grid, 0, 1)
+
+        Dim buttons As New FlowLayoutPanel With {
+            .Dock = DockStyle.Fill, .AutoSize = True}
+        Dim allButton As New Button With {.Text = "すべて適用", .AutoSize = True}
+        AddHandler allButton.Click, Sub() SetAllIncluded(True)
+        Dim noneButton As New Button With {.Text = "すべて除外", .AutoSize = True}
+        AddHandler noneButton.Click, Sub() SetAllIncluded(False)
+        Dim ok As New Button With {.Text = "チェックした字幕に適用", .AutoSize = True,
+                                   .DialogResult = DialogResult.OK}
+        Dim cancel As New Button With {.Text = "キャンセル", .AutoSize = True,
+                                       .DialogResult = DialogResult.Cancel}
+        buttons.Controls.Add(allButton)
+        buttons.Controls.Add(noneButton)
+        buttons.Controls.Add(ok)
+        buttons.Controls.Add(cancel)
+        layout.Controls.Add(buttons, 0, 2)
+        AcceptButton = ok
+        CancelButton = cancel
+        UpdateSummary()
+    End Sub
+
+    Private Sub OnGridCellValueChanged(sender As Object, e As DataGridViewCellEventArgs)
+        If e.RowIndex < 0 OrElse e.RowIndex >= _preview.Items.Count Then Return
+        If _grid.Columns(e.ColumnIndex).Name <> "Included" Then Return
+        Dim value = _grid.Rows(e.RowIndex).Cells("Included").Value
+        _preview.Items(e.RowIndex).Included = (value IsNot Nothing AndAlso CBool(value))
+        UpdateSummary()
+    End Sub
+
+    Private Sub SetAllIncluded(included As Boolean)
+        For i As Integer = 0 To _preview.Items.Count - 1
+            _preview.Items(i).Included = included
+            _grid.Rows(i).Cells("Included").Value = included
+        Next
+        UpdateSummary()
+    End Sub
+
+    Private Sub UpdateSummary()
+        _summaryLabel.Text =
+            $"{_preview.Summary()} チェックを外した字幕は適用しません。" & vbLf &
+            $"適用予定: {_preview.IncludedCues}件の字幕 / {_preview.IncludedReplacements}か所"
     End Sub
 
 End Class
