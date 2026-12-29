@@ -108,3 +108,8 @@ Inno Setup用のスクリプトを用意しています。
 
 外部からのコントリビューション(プルリクエストなど)を取り込む場合は、
 有料版への組み込み可否を含め、権利関係の確認が必要になります。
+
+## 有料版・セット（BOOTH）
+
+- 有料版（980円）: https://booth.pm/ja/items/9392052?utm_source=github&utm_medium=readme&utm_campaign=jimaku
+- 配信者セット（告知ポスター工房＋切り抜きマーカー＋字幕辞書工房、単品合計2,940円→1,980円、2027年1月5日まで）: https://booth.pm/ja/items/9402077?utm_source=github&utm_medium=readme&utm_campaign=set20270105
